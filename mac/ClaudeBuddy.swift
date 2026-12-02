@@ -143,7 +143,7 @@ enum Hooks {
 
     static let askScriptText = """
     #!/bin/sh
-    # Claude Buddy: answer a Claude Code permission prompt by tapping Allow or Deny on the device.
+    # Claude Buddy: answer a Claude Code permission prompt on the device (Allow, Always, Deny).
     # Waits only while the menu bar app runs, the device is connected and answering on the
     # device is switched on (the app keeps ask.on for that). With no answer within about 30s,
     # or anything unexpected, it prints nothing, so Claude asks in the terminal as usual.
@@ -158,10 +158,8 @@ enum Hooks {
     while [ $i -lt 160 ]; do
       if [ -f "$a" ]; then
         r=$(cat "$a"); rm -f "$a"
-        case "$r" in
-          allow) echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' ;;
-          deny) echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied on Claude Buddy"}}}' ;;
-        esac
+        # The app writes the whole hook answer (allow, always allow, deny), or nothing to step aside.
+        case "$r" in "{"*) printf '%s\\n' "$r" ;; esac
         exit 0
       fi
       sleep 0.2
@@ -291,7 +289,7 @@ final class Tracker {
     var onFeed: ((String) -> Void)?
     var onStop: (() -> Void)?
     /// A permission prompt the device may answer: (ask id, session id, tool, tool input).
-    var onAsk: ((String, String, String, [String: Any]) -> Void)?
+    var onAsk: ((String, String, String, [String: Any], [[String: Any]]) -> Void)?
     /// The session moved on, so any prompt it had was answered somewhere else.
     var onSessionMoved: ((String) -> Void)?
     private let clock: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
@@ -374,7 +372,9 @@ final class Tracker {
         case "PermissionRequest":
             let short = tool.hasPrefix("mcp__") ? String(tool.split(separator: "_").last ?? "") : tool
             set(s, .waiting, "Needs permission: \(short)")
-            if let ask = e["buddy_ask"] as? String { onAsk?(ask, id, tool, input) }
+            if let ask = e["buddy_ask"] as? String {
+                onAsk?(ask, id, tool, input, e["permission_suggestions"] as? [[String: Any]] ?? [])
+            }
         case "Notification":
             let type = e["notification_type"] as? String
             let message = e["message"] as? String ?? ""
@@ -475,16 +475,20 @@ final class Tracker {
 
 // MARK: - Answering permission prompts on the device
 
-/// Permission prompts waiting for an Allow / Deny on the device. ask.sh (see Hooks) logs
-/// the prompt with an id and waits for ~/.claude-buddy/answers/<id>; this class shows it
-/// on the device and writes the answer. A prompt it can't show is answered "ask", which
-/// makes ask.sh step aside so Claude asks in the terminal.
+/// Permission prompts waiting for an answer on the device: Allow, Always (the first of
+/// Claude Code's permission_suggestions, like the terminal's "Yes, and don't ask again
+/// for ..."), or Deny. ask.sh (see Hooks) logs the prompt with an id and waits for
+/// ~/.claude-buddy/answers/<id>; this class shows it on the device and writes the hook's
+/// whole answer there. A prompt it can't show gets an empty answer ("ask"), which makes
+/// ask.sh step aside so Claude asks in the terminal.
 final class Approvals {
     struct Ask {
         let id: String
         let session: String
         let title: String
         let detail: String
+        let always: [String: Any]?  // the permission suggestion behind the Always button
+        let alwaysLabel: String
         let deadline: Date
     }
     static let seconds = 30
@@ -533,31 +537,75 @@ final class Approvals {
         }
     }
 
-    func add(id: String, session: String, tool: String, input: [String: Any], connected: Bool) {
+    /// A short name for what an Always answer would allow, or nil if the device can't offer it.
+    static func alwaysLabel(_ s: [String: Any]) -> String? {
+        switch s["type"] as? String {
+        case "addRules":
+            let rules = (s["rules"] as? [[String: Any]] ?? []).compactMap { r -> String? in
+                if let c = r["ruleContent"] as? String, !c.isEmpty { return c }
+                return r["toolName"] as? String
+            }
+            return rules.isEmpty ? nil : rules.joined(separator: ", ")
+        case "setMode":
+            guard let mode = s["mode"] as? String else { return nil }
+            return mode == "acceptEdits" ? "edits this session" : mode
+        case "addDirectories":
+            let dirs = (s["directories"] as? [String] ?? []).map { URL(fileURLWithPath: $0).lastPathComponent }
+            return dirs.isEmpty ? nil : "files in " + dirs.joined(separator: ", ")
+        default:
+            return nil
+        }
+    }
+
+    func add(id: String, session: String, tool: String, input: [String: Any], suggestions: [[String: Any]],
+             connected: Bool) {
         guard enabled, connected else { finish(id, "ask"); return }
         let d = Approvals.describe(tool, input)
+        let always = suggestions.first { Approvals.alwaysLabel($0) != nil }
+        let label = always.flatMap(Approvals.alwaysLabel).map { ascii($0, max: 40) } ?? ""
         let ask = Ask(id: id, session: session, title: ascii(d.title, max: 30),
-                      detail: ascii(d.detail, max: 180, keepPipes: true),
+                      detail: ascii(d.detail, max: 180, keepPipes: true), always: always, alwaysLabel: label,
                       deadline: Date().addingTimeInterval(TimeInterval(Approvals.seconds)))
         pending.append(ask)
-        log("asking the device: \(ask.title): \(ask.detail)")
+        log("asking the device: \(ask.title): \(ask.detail)" + (label.isEmpty ? "" : " (always: \(label))"))
         show(ask)
     }
 
     private func show(_ a: Ask) {
         let left = max(1, Int(a.deadline.timeIntervalSinceNow))
         // The detail goes last and may contain '|': the device takes the rest of the line.
-        send?("P|\(a.id)|\(left)|\(a.title)|\(a.detail)")
+        send?("P|\(a.id)|\(left)|\(a.title)|\(a.alwaysLabel)|\(a.detail)")
+    }
+
+    /// What ask.sh prints for Claude Code. Empty: step aside, the terminal asks.
+    private static func hookAnswer(_ verdict: String, always: [String: Any]?) -> String {
+        var decision: [String: Any]
+        switch verdict {
+        case "allow":
+            decision = ["behavior": "allow"]
+        case "always":
+            decision = ["behavior": "allow"]
+            if let a = always { decision["updatedPermissions"] = [a] }
+        case "deny":
+            decision = ["behavior": "deny", "message": "Denied on Claude Buddy"]
+        default:
+            return ""
+        }
+        let out: [String: Any] = ["hookSpecificOutput": ["hookEventName": "PermissionRequest", "decision": decision]]
+        guard let data = try? JSONSerialization.data(withJSONObject: out, options: [.withoutEscapingSlashes]) else {
+            return ""
+        }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 
     /// The device (re)connected: show what is still waiting.
     func resend() { pending.forEach(show) }
 
-    /// "R|id|allow" or "R|id|deny" from the device.
+    /// "R|id|allow", "R|id|always" or "R|id|deny" from the device.
     func answered(_ line: String) {
         let f = line.split(separator: "|").map(String.init)
         guard f.count >= 3, f[0] == "R", pending.contains(where: { $0.id == f[1] }) else { return }
-        let verdict = f[2] == "allow" ? "allow" : "deny"
+        let verdict = ["allow", "always"].contains(f[2]) ? f[2] : "deny"
         log("device answered \(verdict) for \(f[1])")
         finish(f[1], verdict, tellDevice: false)
     }
@@ -571,7 +619,8 @@ final class Approvals {
     }
 
     private func finish(_ id: String, _ verdict: String, tellDevice: Bool = true) {
-        try? verdict.write(to: Approvals.answers.appendingPathComponent(id), atomically: true, encoding: .utf8)
+        let answer = Approvals.hookAnswer(verdict, always: pending.first { $0.id == id }?.always)
+        try? answer.write(to: Approvals.answers.appendingPathComponent(id), atomically: true, encoding: .utf8)
         if pending.contains(where: { $0.id == id }) {
             pending.removeAll { $0.id == id }
             if tellDevice { send?("X|\(id)") }
@@ -1612,9 +1661,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         approvals.send = { [weak self] line in self?.link.send(line) }
         approvals.sync(connected: false)
-        tracker.onAsk = { [weak self] id, session, tool, input in
+        tracker.onAsk = { [weak self] id, session, tool, input, suggestions in
             guard let self = self else { return }
-            self.approvals.add(id: id, session: session, tool: tool, input: input, connected: self.showing)
+            self.approvals.add(id: id, session: session, tool: tool, input: input, suggestions: suggestions,
+                               connected: self.showing)
         }
         tracker.onSessionMoved = { [weak self] session in self?.approvals.sessionMoved(session) }
         usage.onChange = { [weak self] in self?.menuDirty = true }

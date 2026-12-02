@@ -87,7 +87,9 @@ Bluetooth link on the right (blue = connected to a Mac).
 
 **Permission prompts.** When Claude Code wants permission to run a command,
 edit a file or fetch a page, a card covers the screen: what it wants to do, a
-countdown, and **Deny** / **Allow**. Tap one. The buttons ignore a finger that
+countdown, and **Deny** / **Allow**. When Claude offers to remember the answer,
+an **Always: ...** button above them allows it now and from then on (the same as
+"Yes, and don't ask again for ..." in the terminal). Tap one. The buttons ignore a finger that
 was already on the glass when the card appeared, so lift and tap again. With no
 answer within 30 seconds the card goes away and Claude asks in the terminal
 instead. To stop the cards, untick **This Mac > Answer Permission Prompts on the

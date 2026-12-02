@@ -25,27 +25,28 @@ static int split(char* s, char** fields, int max) {
   return n;
 }
 
-// P|id|seconds|title|detail: the detail is the rest of the line and may contain '|'.
+// P|id|seconds|title|always|detail: the detail is the rest of the line and may contain '|'.
 static bool handlePermission(const char* line) {
-  const char* f[4];
+  const int N = 5;
+  const char* f[N];
   const char* p = line + 2;
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < N; ++i) {
     f[i] = p;
-    if (i == 3) break;
+    if (i == N - 1) break;
     p = strchr(p, '|');
     if (!p) return false;
     ++p;
   }
+  auto field = [&](int i, char* out, size_t size) {  // f[i] up to its '|'
+    size_t len = min((size_t)(f[i + 1] - 1 - f[i]), size - 1);
+    memcpy(out, f[i], len);
+    out[len] = 0;
+  };
   Permission& q = permission;
-  const char* bar = strchr(f[0], '|');
-  size_t idLen = min((size_t)(bar - f[0]), sizeof(q.id) - 1);
-  memcpy(q.id, f[0], idLen);
-  q.id[idLen] = 0;
-  bar = strchr(f[2], '|');
-  size_t tLen = min((size_t)(bar - f[2]), sizeof(q.title) - 1);
-  memcpy(q.title, f[2], tLen);
-  q.title[tLen] = 0;
-  strlcpy(q.detail, f[3], sizeof(q.detail));
+  field(0, q.id, sizeof(q.id));
+  field(2, q.title, sizeof(q.title));
+  field(3, q.always, sizeof(q.always));
+  strlcpy(q.detail, f[4], sizeof(q.detail));
   uint32_t now = millis();
   q.until = now + (uint32_t)constrain(atoi(f[1]), 1, 120) * 1000;
   if (!q.active) q.shownAt = now;

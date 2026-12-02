@@ -54,6 +54,7 @@ struct Permission {
   bool active = false;
   char id[24] = "";
   char title[32] = "";    // "Run a command"
+  char always[44] = "";   // what Always would allow from now on ("date:*"); empty: no Always button
   char detail[184] = "";  // the command, file or URL; may contain '|'
   uint32_t until = 0;     // millis() when the Mac stops waiting
   uint32_t shownAt = 0;

@@ -28,8 +28,9 @@ Touch and hold anywhere for 3 seconds to turn sound on or off.
 
 **Answer permission prompts on the device.** When Claude Code asks for
 permission (run a command, edit a file, fetch a page), a card covers the screen
-with what it wants to do and **Deny** / **Allow** buttons. Tap one and Claude
-carries on. If you don't answer within 30 seconds, Claude asks in the terminal
+with what it wants to do and **Deny** / **Allow** buttons, plus **Always: ...**
+when Claude offers a rule (like the terminal's "Yes, and don't ask again for
+..."). Tap one and Claude carries on. If you don't answer within 30 seconds, Claude asks in the terminal
 as usual, so you can always ignore the device. The card only appears while the
 device is connected; turn it off with **This Mac > Answer Permission Prompts on
 the Device** in the menu.

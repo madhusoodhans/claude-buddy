@@ -41,8 +41,8 @@ int main(){
   fb->fillScreen(0); meters::draw(simMillis,true); header(1); save("meters_spend.ppm");
   handleMessage("U|0|0||No usage limits on this account");
   fb->fillScreen(0); meters::draw(simMillis,true); header(1); save("meters_none.ppm");
-  handleMessage("P|123|30|Run a command|git push origin main && rm -rf build/ | tee log.txt; ./pet.sh flash watch --verbose 2>&1 | grep -E 'error|warning' > /tmp/out.txt");
+  handleMessage("P|123|30|Run a command|date:*|git push origin main && rm -rf build/ | tee log.txt; ./pet.sh flash watch --verbose 2>&1 | grep -E 'error|warning' > /tmp/out.txt");
   simMillis+=9000; permit::draw(simMillis); save("permit.ppm");
-  handleMessage("P|124|30|Edit a file|~/madhu/diy-pet/buddy/permit.cpp");
+  handleMessage("P|124|30|Edit a file||~/madhu/diy-pet/buddy/permit.cpp");
   permission.shownAt=simMillis-20000; permit::draw(simMillis); save("permit_short.ppm");
 }
