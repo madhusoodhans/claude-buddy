@@ -1561,6 +1561,9 @@ final class Updater {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let tracker = Tracker()
     let approvals = Approvals()
+    /// The device is connected but showing another Mac ("Z|0"); "Z|1" or a new connection ends it.
+    var standby = false
+    var showing: Bool { link.connected && !standby }
     let usage = UsagePoller()
     let today = TodayScanner()
     var link: DeviceLink!
@@ -1591,15 +1594,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         link.onChange = { [weak self] in
             guard let self = self else { return }
-            self.approvals.sync(connected: self.link.connected)
+            if !self.link.connected { self.standby = false }
+            self.approvals.sync(connected: self.showing)
             self.refreshMenu()
         }
-        link.onMessage = { [weak self] line in self?.approvals.answered(line) }
+        link.onMessage = { [weak self] line in
+            guard let self = self else { return }
+            if line.hasPrefix("Z|") {  // the device shows this Mac (1) or another one (0)
+                let was = self.standby
+                self.standby = line == "Z|0"
+                if was != self.standby { log(self.standby ? "device shows another Mac: standby" : "device shows this Mac") }
+                self.approvals.sync(connected: self.showing)
+                self.refreshMenu()
+            } else {
+                self.approvals.answered(line)
+            }
+        }
         approvals.send = { [weak self] line in self?.link.send(line) }
         approvals.sync(connected: false)
         tracker.onAsk = { [weak self] id, session, tool, input in
             guard let self = self else { return }
-            self.approvals.add(id: id, session: session, tool: tool, input: input, connected: self.link.connected)
+            self.approvals.add(id: id, session: session, tool: tool, input: input, connected: self.showing)
         }
         tracker.onSessionMoved = { [weak self] session in self?.approvals.sessionMoved(session) }
         usage.onChange = { [weak self] in self?.menuDirty = true }
@@ -1842,7 +1857,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(.separator())
         }
         if !updater.state.isEmpty { info(updater.state); menu.addItem(.separator()) }
-        info("Device: \(link.status)")
+        info("Device: \(link.status)\(standby ? " (showing another Mac)" : "")")
         info(moodText())
         info(usageText())
         let t = fields(pooledToday())
@@ -1932,7 +1947,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggleAnswering() {
         approvals.enabled.toggle()
-        approvals.sync(connected: link.connected)
+        approvals.sync(connected: showing)
         refreshMenu()
     }
 

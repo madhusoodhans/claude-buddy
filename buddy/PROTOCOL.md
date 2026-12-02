@@ -26,6 +26,7 @@ Besides `H`, the device notifies on TX:
 | Message | Meaning |
 | --- | --- |
 | `R\|id\|allow` or `R\|id\|deny` | The answer tapped on permission card `id`. |
+| `Z\|0` / `Z\|1` | Standby / shown. A device that several Macs connect to at once shows one of them and sends the others `Z\|0`: they keep their link but don't offer permission prompts to the device. `Z\|1` (or a fresh connection) means this Mac is shown again. The `buddy/` firmware takes one Mac at a time and never sends it. |
 
 The Mac's `PermissionRequest` hook (`~/.claude-buddy/ask.sh`) waits for this
 answer only while the device is connected and "Answer Permission Prompts on the
