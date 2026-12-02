@@ -7,6 +7,8 @@
 //     sign-in from the Keychain (read only, never refreshed)
 //   * today's stats: the transcripts in ~/.claude/projects
 //   * all of it goes to the device over Bluetooth LE, as text lines (../buddy/PROTOCOL.md)
+//   * permission prompts: a PermissionRequest hook (ask.sh) waits briefly for an
+//     Allow / Deny tapped on the device; no answer means Claude asks in the terminal
 //
 // Build with ./build.sh. No dependencies beyond macOS 12+.
 
@@ -84,12 +86,13 @@ func log(_ s: String) {
 }
 
 /// Printable ASCII only (the device's fonts), no field separators, at most `max` characters.
-func ascii(_ s: String, max: Int = 60) -> String {
+func ascii(_ s: String, max: Int = 60, keepPipes: Bool = false) -> String {
     var out = ""
     let swaps: [Character: String] = ["\u{2019}": "'", "\u{2018}": "'", "\u{201C}": "\"", "\u{201D}": "\"",
                                       "\u{2014}": "-", "\u{2013}": "-", "\u{2026}": "...", "|": "/"]
     for ch in s {
-        if let r = swaps[ch] { out += r }
+        if keepPipes && ch == "|" { out.append(ch) }
+        else if let r = swaps[ch] { out += r }
         else if ch == "\n" || ch == "\t" || ch == "\r" { out += " " }
         else if let a = ch.asciiValue, a >= 32, a < 127 { out.append(ch) }
         if out.count >= max { break }
@@ -116,9 +119,14 @@ enum Hooks {
     static let script = buddyDir.appendingPathComponent("hook.sh")
     static let command = "sh \"$HOME/.claude-buddy/hook.sh\""
     static let marker = ".claude-buddy/hook.sh"
-    static let toolEvents = ["PreToolUse", "PostToolUse"]
+    static let toolEvents = ["PreToolUse", "PostToolUse", "PermissionRequest"]
     static let events = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse",
-                         "Notification", "Stop"]
+                         "Notification", "Stop", "PermissionRequest"]
+    // PermissionRequest runs ask.sh instead, which may wait for an answer from the device.
+    static let askScript = buddyDir.appendingPathComponent("ask.sh")
+    static let askCommand = "sh \"$HOME/.claude-buddy/ask.sh\""
+    static let askMarker = ".claude-buddy/ask.sh"
+    static let askEvent = "PermissionRequest"
     static let managedSettings = URL(fileURLWithPath: "/Library/Application Support/ClaudeCode/managed-settings.json")
 
     static let scriptText = """
@@ -129,6 +137,36 @@ enum Hooks {
     pid=; read pid < "$d/app.pid" 2>/dev/null
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || { cat >/dev/null; exit 0; }
     { tr -d '\\n\\r'; echo; } >> "$d/events.log" 2>/dev/null
+    exit 0
+
+    """
+
+    static let askScriptText = """
+    #!/bin/sh
+    # Claude Buddy: answer a Claude Code permission prompt by tapping Allow or Deny on the device.
+    # Waits only while the menu bar app runs, the device is connected and answering on the
+    # device is switched on (the app keeps ask.on for that). With no answer within about 30s,
+    # or anything unexpected, it prints nothing, so Claude asks in the terminal as usual.
+    d="$HOME/.claude-buddy"
+    pid=; read pid < "$d/app.pid" 2>/dev/null
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null || [ ! -f "$d/ask.on" ]; then cat >/dev/null; exit 0; fi
+    id="$$$(date +%s)"
+    mkdir -p "$d/answers" 2>/dev/null
+    { printf '{"buddy_ask":"%s",' "$id"; tr -d '\\n\\r' | sed 's/^[[:space:]]*{//'; echo; } >> "$d/events.log" 2>/dev/null
+    a="$d/answers/$id"
+    i=0
+    while [ $i -lt 160 ]; do
+      if [ -f "$a" ]; then
+        r=$(cat "$a"); rm -f "$a"
+        case "$r" in
+          allow) echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' ;;
+          deny) echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied on Claude Buddy"}}}' ;;
+        esac
+        exit 0
+      fi
+      sleep 0.2
+      i=$((i+1))
+    done
     exit 0
 
     """
@@ -159,7 +197,16 @@ enum Hooks {
 
     static func ours(_ entry: Any) -> Bool {
         let hooks = (entry as? [String: Any])?["hooks"] as? [[String: Any]] ?? []
-        return hooks.contains { ($0["command"] as? String)?.contains(marker) == true }
+        return hooks.contains { h in
+            let c = h["command"] as? String ?? ""
+            return c.contains(marker) || c.contains(askMarker)
+        }
+    }
+
+    /// Both scripts are on disk and up to date.
+    static var scriptsCurrent: Bool {
+        (try? String(contentsOf: script, encoding: .utf8)) == scriptText
+            && (try? String(contentsOf: askScript, encoding: .utf8)) == askScriptText
     }
 
     static func installed(in dir: URL) -> Bool {
@@ -168,7 +215,8 @@ enum Hooks {
     }
 
     static var installed: Bool {
-        FileManager.default.fileExists(atPath: script.path) && claudeDirs.allSatisfy(installed(in:))
+        FileManager.default.fileExists(atPath: script.path) && FileManager.default.fileExists(atPath: askScript.path)
+            && claudeDirs.allSatisfy(installed(in:))
     }
 
     static func save(_ root: [String: Any], in dir: URL) throws {
@@ -186,12 +234,16 @@ enum Hooks {
     static func install() throws {
         try scriptText.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        try askScriptText.write(to: askScript, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: askScript.path)
         for dir in claudeDirs where !installed(in: dir) {
             var root = try loadJSON(settingsURL(dir))
             var hooks = root["hooks"] as? [String: Any] ?? [:]
             for ev in events {
                 var list = (hooks[ev] as? [Any] ?? []).filter { !ours($0) }
-                var entry: [String: Any] = ["hooks": [["type": "command", "command": command, "timeout": 5]]]
+                let ask = ev == askEvent
+                var entry: [String: Any] = ["hooks": [["type": "command", "command": ask ? askCommand : command,
+                                                       "timeout": ask ? 45 : 5]]]
                 if toolEvents.contains(ev) { entry["matcher"] = "*" }
                 list.append(entry)
                 hooks[ev] = list
@@ -238,6 +290,10 @@ final class Tracker {
     var feed: [String] = []  // "A|hh:mm|text" lines, newest last
     var onFeed: ((String) -> Void)?
     var onStop: (() -> Void)?
+    /// A permission prompt the device may answer: (ask id, session id, tool, tool input).
+    var onAsk: ((String, String, String, [String: Any]) -> Void)?
+    /// The session moved on, so any prompt it had was answered somewhere else.
+    var onSessionMoved: ((String) -> Void)?
     private let clock: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
 
     private func set(_ s: Session, _ mood: Mood, _ detail: String) {
@@ -282,6 +338,9 @@ final class Tracker {
 
     func handle(_ e: [String: Any]) {
         guard let id = e["session_id"] as? String, let ev = e["hook_event_name"] as? String else { return }
+        // Answered in the terminal (the tool ran) or the turn ended. Not PreToolUse: a tool
+        // running alongside the one being asked about would cancel the question.
+        if ["PostToolUse", "Stop", "UserPromptSubmit", "SessionEnd"].contains(ev) { onSessionMoved?(id) }
         if ev == "SessionEnd" { sessions[id] = nil; return }
         let s = sessions[id] ?? Session(id)
         sessions[id] = s
@@ -312,6 +371,10 @@ final class Tracker {
             }
         case "PostToolUse":
             if s.mood != .working { set(s, .working, "Thinking") }
+        case "PermissionRequest":
+            let short = tool.hasPrefix("mcp__") ? String(tool.split(separator: "_").last ?? "") : tool
+            set(s, .waiting, "Needs permission: \(short)")
+            if let ask = e["buddy_ask"] as? String { onAsk?(ask, id, tool, input) }
         case "Notification":
             let type = e["notification_type"] as? String
             let message = e["message"] as? String ?? ""
@@ -406,6 +469,112 @@ final class Tracker {
         try? fm.removeItem(at: taken)
         for line in data.split(separator: UInt8(ascii: "\n")) {
             if let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] { handle(obj) }
+        }
+    }
+}
+
+// MARK: - Answering permission prompts on the device
+
+/// Permission prompts waiting for an Allow / Deny on the device. ask.sh (see Hooks) logs
+/// the prompt with an id and waits for ~/.claude-buddy/answers/<id>; this class shows it
+/// on the device and writes the answer. A prompt it can't show is answered "ask", which
+/// makes ask.sh step aside so Claude asks in the terminal.
+final class Approvals {
+    struct Ask {
+        let id: String
+        let session: String
+        let title: String
+        let detail: String
+        let deadline: Date
+    }
+    static let seconds = 30
+    static let flag = buddyDir.appendingPathComponent("ask.on")
+    static let answers = buddyDir.appendingPathComponent("answers")
+    private(set) var pending: [Ask] = []
+    var send: ((String) -> Void)?
+
+    var enabled: Bool {
+        get { Config.load()["answerOnDevice"] as? Bool ?? true }
+        set { var o = Config.load(); o["answerOnDevice"] = newValue; Config.save(o) }
+    }
+
+    init() {
+        try? FileManager.default.removeItem(at: Approvals.answers)  // leftovers from hooks that gave up
+        try? FileManager.default.createDirectory(at: Approvals.answers, withIntermediateDirectories: true)
+    }
+
+    /// ask.sh only waits while ask.on exists: the device is connected and answering is switched on.
+    func sync(connected: Bool) {
+        let want = enabled && connected
+        let fm = FileManager.default
+        if want && !fm.fileExists(atPath: Approvals.flag.path) {
+            fm.createFile(atPath: Approvals.flag.path, contents: nil)
+        } else if !want && fm.fileExists(atPath: Approvals.flag.path) {
+            try? fm.removeItem(at: Approvals.flag)
+        }
+        if !want { pending.map(\.id).forEach { finish($0, "ask") } }
+    }
+
+    static func describe(_ tool: String, _ input: [String: Any]) -> (title: String, detail: String) {
+        func path(_ key: String) -> String {
+            (input[key] as? String ?? "").replacingOccurrences(of: home.path, with: "~")
+        }
+        switch tool {
+        case "Bash": return ("Run a command", input["command"] as? String ?? "")
+        case "Edit", "MultiEdit": return ("Edit a file", path("file_path"))
+        case "Write": return ("Write a file", path("file_path"))
+        case "NotebookEdit": return ("Edit a notebook", path("notebook_path"))
+        case "WebFetch": return ("Fetch a web page", input["url"] as? String ?? "")
+        case "WebSearch": return ("Search the web", input["query"] as? String ?? "")
+        default:
+            let short = tool.hasPrefix("mcp__")
+                ? tool.split(separator: "_").filter { !$0.isEmpty }.dropFirst().joined(separator: " ") : tool
+            return ("Use \(short)", Tracker.describe(tool, input).detail)
+        }
+    }
+
+    func add(id: String, session: String, tool: String, input: [String: Any], connected: Bool) {
+        guard enabled, connected else { finish(id, "ask"); return }
+        let d = Approvals.describe(tool, input)
+        let ask = Ask(id: id, session: session, title: ascii(d.title, max: 30),
+                      detail: ascii(d.detail, max: 180, keepPipes: true),
+                      deadline: Date().addingTimeInterval(TimeInterval(Approvals.seconds)))
+        pending.append(ask)
+        log("asking the device: \(ask.title): \(ask.detail)")
+        show(ask)
+    }
+
+    private func show(_ a: Ask) {
+        let left = max(1, Int(a.deadline.timeIntervalSinceNow))
+        // The detail goes last and may contain '|': the device takes the rest of the line.
+        send?("P|\(a.id)|\(left)|\(a.title)|\(a.detail)")
+    }
+
+    /// The device (re)connected: show what is still waiting.
+    func resend() { pending.forEach(show) }
+
+    /// "R|id|allow" or "R|id|deny" from the device.
+    func answered(_ line: String) {
+        let f = line.split(separator: "|").map(String.init)
+        guard f.count >= 3, f[0] == "R", pending.contains(where: { $0.id == f[1] }) else { return }
+        let verdict = f[2] == "allow" ? "allow" : "deny"
+        log("device answered \(verdict) for \(f[1])")
+        finish(f[1], verdict, tellDevice: false)
+    }
+
+    func sessionMoved(_ session: String) {
+        pending.filter { $0.session == session }.forEach { finish($0.id, "ask") }
+    }
+
+    func expire() {
+        pending.filter { $0.deadline < Date() }.forEach { finish($0.id, "ask") }
+    }
+
+    private func finish(_ id: String, _ verdict: String, tellDevice: Bool = true) {
+        try? verdict.write(to: Approvals.answers.appendingPathComponent(id), atomically: true, encoding: .utf8)
+        if pending.contains(where: { $0.id == id }) {
+            pending.removeAll { $0.id == id }
+            if tellDevice { send?("X|\(id)") }
         }
     }
 }
@@ -833,6 +1002,7 @@ final class DeviceLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     var connected: Bool { rx != nil }
     var onReady: (() -> Void)?
     var onChange: (() -> Void)?
+    var onMessage: ((String) -> Void)?  // anything else the device notifies, e.g. "R|id|allow"
 
     override init() {
         super.init()
@@ -883,6 +1053,7 @@ final class DeviceLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             // skip looking again once it comes back.
             peripheral = nil
             rx = nil
+            onChange?()
         }
         switch c.state {
         case .poweredOn: scan()
@@ -932,7 +1103,9 @@ final class DeviceLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
-        if c.value == Data("H".utf8) { onReady?() }
+        guard let v = c.value else { return }
+        if v == Data("H".utf8) { onReady?() }
+        else if let line = String(data: v, encoding: .utf8) { onMessage?(line) }
     }
 
     func send(_ line: String) {
@@ -1387,6 +1560,7 @@ final class Updater {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let tracker = Tracker()
+    let approvals = Approvals()
     let usage = UsagePoller()
     let today = TodayScanner()
     var link: DeviceLink!
@@ -1405,14 +1579,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? "\(getpid())\n".write(to: buddyDir.appendingPathComponent("app.pid"), atomically: true, encoding: .utf8)
         log("Claude Buddy started (pid \(getpid())), Claude folders: " + claudeDirs.map(\.path).joined(separator: ", "))
         if let why = Hooks.blockedBySettings { log("hooks blocked: \(why); following transcripts instead") }
-        if !Hooks.installed || (try? String(contentsOf: Hooks.script, encoding: .utf8)) != Hooks.scriptText {
+        if !Hooks.installed || !Hooks.scriptsCurrent {
             do { try Hooks.install() } catch { log("couldn't install hooks: \(error.localizedDescription)") }
         }
 
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         link = DeviceLink()
-        link.onReady = { [weak self] in self?.sendAll(includeFeed: true) }
-        link.onChange = { [weak self] in self?.refreshMenu() }
+        link.onReady = { [weak self] in
+            self?.sendAll(includeFeed: true)
+            self?.approvals.resend()
+        }
+        link.onChange = { [weak self] in
+            guard let self = self else { return }
+            self.approvals.sync(connected: self.link.connected)
+            self.refreshMenu()
+        }
+        link.onMessage = { [weak self] line in self?.approvals.answered(line) }
+        approvals.send = { [weak self] line in self?.link.send(line) }
+        approvals.sync(connected: false)
+        tracker.onAsk = { [weak self] id, session, tool, input in
+            guard let self = self else { return }
+            self.approvals.add(id: id, session: session, tool: tool, input: input, connected: self.link.connected)
+        }
+        tracker.onSessionMoved = { [weak self] session in self?.approvals.sessionMoved(session) }
         usage.onChange = { [weak self] in self?.menuDirty = true }
         tracker.onFeed = { [weak self] line in self?.link.send(line) }
         tracker.onStop = { [weak self] in
@@ -1440,6 +1629,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        approvals.sync(connected: false)  // nothing should wait on a device we no longer talk to
         remotes.forEach { $0.stop() }
         try? FileManager.default.removeItem(at: buddyDir.appendingPathComponent("app.pid"))
     }
@@ -1549,6 +1739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func tick() {
         tracker.drainEvents()
+        approvals.expire()
         let s = pooledStatus()
         // The seconds field ticks; only push when something else changed.
         let key = fields(s).enumerated().filter { $0.offset != 2 }.map { $0.element }.joined(separator: "|")
@@ -1676,6 +1867,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         localSub.addItem(.separator())
         let hooks = action("Watch Claude Code here (hooks)", #selector(toggleHooks), to: localSub)
         hooks.state = Hooks.installed ? .on : .off
+        let answer = action("Answer Permission Prompts on the Device", #selector(toggleAnswering), to: localSub)
+        answer.state = approvals.enabled ? .on : .off
         localItem.submenu = localSub
         menu.addItem(localItem)
 
@@ -1734,6 +1927,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func toggleHooks() {
         do { if Hooks.installed { try Hooks.uninstall() } else { try Hooks.install() } }
         catch { log("hooks: \(error.localizedDescription)") }
+        refreshMenu()
+    }
+
+    @objc func toggleAnswering() {
+        approvals.enabled.toggle()
+        approvals.sync(connected: link.connected)
         refreshMenu()
     }
 

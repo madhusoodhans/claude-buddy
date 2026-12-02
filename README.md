@@ -26,6 +26,14 @@ Swipe left/right (or press + / −) between three pages. The time is always at t
 
 Touch and hold anywhere for 3 seconds to turn sound on or off.
 
+**Answer permission prompts on the device.** When Claude Code asks for
+permission (run a command, edit a file, fetch a page), a card covers the screen
+with what it wants to do and **Deny** / **Allow** buttons. Tap one and Claude
+carries on. If you don't answer within 30 seconds, Claude asks in the terminal
+as usual, so you can always ignore the device. The card only appears while the
+device is connected; turn it off with **This Mac > Answer Permission Prompts on
+the Device** in the menu.
+
 Straight off the real device's screen (`tools/screenshot.py`):
 
 | Live on the device | Waiting for you | Usage and today |
@@ -81,6 +89,7 @@ Keychain sign-in ──> api.anthropic.com/api/oauth/usage ─┤
 ```
 
 - **Activity** comes from Claude Code hooks. A one-line shell script appends each event to a file, and the app reads it.
+- **Permission prompts** go through a `PermissionRequest` hook (`~/.claude-buddy/ask.sh`). While the device is connected it logs the prompt and waits up to 30 seconds for the answer tapped on the device, which comes back over Bluetooth. With no answer it prints nothing, and Claude asks in the terminal.
 - **Usage** comes from the same endpoint `/usage` uses, with Claude Code's own token. The token is read only and never refreshed.
 - **Today's numbers** are counted from Claude Code's transcripts.
 
@@ -92,7 +101,7 @@ and the card layout were inspired by
 
 | Path | What |
 | --- | --- |
-| `buddy/` | Claude Buddy firmware (Arduino sketch, C++). `main.cpp` pages, touch and clock. `face.cpp`, `meters.cpp`, `day.cpp` the three pages |
+| `buddy/` | Claude Buddy firmware (Arduino sketch, C++). `main.cpp` pages, touch and clock. `face.cpp`, `meters.cpp`, `day.cpp` the three pages. `permit.cpp` the permission card |
 | `mac/` | The macOS menu bar app (one Swift file) and its build script |
 | `remote/` | The agent the Mac app runs on remote machines over SSH (Python 3, standard library) |
 | `lib/cheeko_board/` | Board support: display (JD9853), touch, accelerometer, sound, buttons, power |

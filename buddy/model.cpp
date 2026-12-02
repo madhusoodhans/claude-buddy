@@ -7,6 +7,7 @@ FeedLine feed[FEED_MAX];
 int feedLen = 0;
 char hostName[32] = "";
 uint32_t lastMessageAt = 0;
+Permission permission;
 
 static bool haveClock = false;
 static bool use24h = true;
@@ -24,7 +25,37 @@ static int split(char* s, char** fields, int max) {
   return n;
 }
 
+// P|id|seconds|title|detail: the detail is the rest of the line and may contain '|'.
+static bool handlePermission(const char* line) {
+  const char* f[4];
+  const char* p = line + 2;
+  for (int i = 0; i < 4; ++i) {
+    f[i] = p;
+    if (i == 3) break;
+    p = strchr(p, '|');
+    if (!p) return false;
+    ++p;
+  }
+  Permission& q = permission;
+  const char* bar = strchr(f[0], '|');
+  size_t idLen = min((size_t)(bar - f[0]), sizeof(q.id) - 1);
+  memcpy(q.id, f[0], idLen);
+  q.id[idLen] = 0;
+  bar = strchr(f[2], '|');
+  size_t tLen = min((size_t)(bar - f[2]), sizeof(q.title) - 1);
+  memcpy(q.title, f[2], tLen);
+  q.title[tLen] = 0;
+  strlcpy(q.detail, f[3], sizeof(q.detail));
+  uint32_t now = millis();
+  q.until = now + (uint32_t)constrain(atoi(f[1]), 1, 120) * 1000;
+  if (!q.active) q.shownAt = now;
+  q.active = true;
+  lastMessageAt = now ? now : 1;
+  return true;
+}
+
 bool handleMessage(const char* line) {
+  if (line[0] == 'P' && line[1] == '|') return handlePermission(line);
   static char buf[300];
   strlcpy(buf, line, sizeof(buf));
   char* f[32];
@@ -82,6 +113,10 @@ bool handleMessage(const char* line) {
       strlcpy(feed[feedLen].time, f[1], sizeof(feed[0].time));
       strlcpy(feed[feedLen].text, f[2], sizeof(feed[0].text));
       ++feedLen;
+      break;
+    case 'X':  // the prompt was answered elsewhere, or the Mac stopped waiting
+      if (n < 2) return false;
+      if (permission.active && !strcmp(permission.id, f[1])) permission.active = false;
       break;
     case 'D': {
       if (n < 8) return false;

@@ -85,6 +85,14 @@ Bluetooth link on the right (blue = connected to a Mac).
 
 **Touch and hold anywhere for 1 second** to turn sound on or off.
 
+**Permission prompts.** When Claude Code wants permission to run a command,
+edit a file or fetch a page, a card covers the screen: what it wants to do, a
+countdown, and **Deny** / **Allow**. Tap one. The buttons ignore a finger that
+was already on the glass when the card appeared, so lift and tap again. With no
+answer within 30 seconds the card goes away and Claude asks in the terminal
+instead. To stop the cards, untick **This Mac > Answer Permission Prompts on the
+Device** in the Mac menu.
+
 The device connects to one Mac at a time: whichever Mac runs the Claude Buddy
 app and finds it first. To move it to another Mac, quit the app on the first
 one.

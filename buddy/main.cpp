@@ -7,6 +7,8 @@
 // The time runs along the top of every page.
 //
 // Touch and hold anywhere (3s) toggles sound. Tap the buddy, shake the device.
+// When Claude Code asks for permission, a card with Deny / Allow covers the page
+// (permit.cpp); the answer goes back to the Mac.
 // The middle button is the hardware power key (hold to power off).
 //
 // Messages (PROTOCOL.md) arrive over Bluetooth from the Mac helper, or as
@@ -26,6 +28,8 @@ using namespace board;
 using namespace ui;
 
 bool soundOn = true;
+
+void sendToMac(const char* line) { bt::notify(line); }
 
 static constexpr int PAGES = 3;
 static int page = 0;
@@ -147,6 +151,12 @@ static uint32_t touchAt;
 static void pollTouch(uint32_t now) {
   int x, y;
   bool down = touchRead(x, y);
+  permit::touch(down, x, y, now);
+  if (permit::showing(now)) {  // the card takes every touch
+    touching = down;
+    swiped = held = true;  // and the touch underway isn't a tap or a swipe on the page
+    return;
+  }
   if (down && !touching) {
     startX = lastX = x;
     startY = lastY = y;
@@ -289,6 +299,14 @@ static void pollBluetooth() {
   }
 }
 
+// A chime when a new permission card arrives.
+static void watchPermission() {
+  static char lastId[sizeof(permission.id)] = "";
+  if (!permission.active || !strcmp(lastId, permission.id)) return;
+  strlcpy(lastId, permission.id, sizeof(lastId));
+  if (soundOn) sfx({{880, 70}, {1175, 70}, {880, 70}, {1175, 110}});
+}
+
 // Sounds and the page jump when Claude's mood changes.
 static void watchMood(uint32_t now) {
   static Mood last = Mood::Idle;
@@ -327,6 +345,7 @@ void loop() {
   pollMotion(now);
   demoTick(now);
   watchMood(now);
+  watchPermission();
 
   bool upPressed = false, downPressed = false;
   static Button up = volumeUp(), down = volumeDown();
@@ -344,8 +363,12 @@ void loop() {
     showToast("On USB power", 2000);
   }
 
-  drawPage(page, now);
-  if (slideDir && oldFrame && newFrame) composeSlide(now);
-  drawChrome(now);
+  if (permit::showing(now)) {
+    permit::draw(now);
+  } else {
+    drawPage(page, now);
+    if (slideDir && oldFrame && newFrame) composeSlide(now);
+    drawChrome(now);
+  }
   lcdPushAsync();
 }

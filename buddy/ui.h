@@ -55,3 +55,9 @@ void moodChanged(Mood from, Mood to, uint32_t now);
 }  // namespace face
 namespace meters { void draw(uint32_t now, bool linked); }
 namespace day { void draw(uint32_t now, bool linked); }
+// The permission card (permit.cpp): drawn over everything while showing.
+namespace permit {
+bool showing(uint32_t now);
+void draw(uint32_t now);
+void touch(bool down, int x, int y, uint32_t now);  // every touch reading
+}  // namespace permit

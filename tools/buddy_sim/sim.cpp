@@ -3,6 +3,7 @@
 #include "ui.h"
 uint32_t simMillis = 0;
 bool soundOn = false;
+void sendToMac(const char*) {}
 namespace board { GFXcanvas16 canvas; GFXcanvas16* fb = &canvas; }
 using namespace board;
 static void header(int page){ // simple stand-in for main.cpp chrome
@@ -40,4 +41,8 @@ int main(){
   fb->fillScreen(0); meters::draw(simMillis,true); header(1); save("meters_spend.ppm");
   handleMessage("U|0|0||No usage limits on this account");
   fb->fillScreen(0); meters::draw(simMillis,true); header(1); save("meters_none.ppm");
+  handleMessage("P|123|30|Run a command|git push origin main && rm -rf build/ | tee log.txt; ./pet.sh flash watch --verbose 2>&1 | grep -E 'error|warning' > /tmp/out.txt");
+  simMillis+=9000; permit::draw(simMillis); save("permit.ppm");
+  handleMessage("P|124|30|Edit a file|~/madhu/diy-pet/buddy/permit.cpp");
+  permission.shownAt=simMillis-20000; permit::draw(simMillis); save("permit_short.ppm");
 }

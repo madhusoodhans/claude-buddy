@@ -49,6 +49,18 @@ struct FeedLine {
 
 constexpr int FEED_MAX = 4;
 
+// A permission prompt the Mac asks us to answer (P / X messages).
+struct Permission {
+  bool active = false;
+  char id[24] = "";
+  char title[32] = "";    // "Run a command"
+  char detail[184] = "";  // the command, file or URL; may contain '|'
+  uint32_t until = 0;     // millis() when the Mac stops waiting
+  uint32_t shownAt = 0;
+};
+
+extern Permission permission;
+
 extern Usage usage;
 extern Activity activity;
 extern Today today;
@@ -59,6 +71,8 @@ extern uint32_t lastMessageAt;  // millis(), 0 = never
 
 // Applies one protocol line. False if it isn't one.
 bool handleMessage(const char* line);
+// Sends a line back to the Mac (main loop / app; Bluetooth notify).
+void sendToMac(const char* line);
 
 // Wall clock from the last T message.
 bool clockKnown();
